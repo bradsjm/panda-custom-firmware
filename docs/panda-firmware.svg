@@ -1,0 +1,63 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 960 142" width="960" height="142">
+  <!-- SPDX-FileCopyrightText: 2026 Jonathan Bradshaw -->
+  <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+  <!-- The README uses this schematic illustration directly, without a rendering step. -->
+  <title>Light bar, illuminated fan ring, power meter, and chamber heater</title>
+  <defs>
+    <pattern id="grid" width="16" height="16" patternUnits="userSpaceOnUse">
+      <circle cx="8" cy="8" r="1" fill="#385454"/>
+    </pattern>
+    <linearGradient id="frame" x2="0" y2="1">
+      <stop stop-color="#54736f"/><stop offset="1" stop-color="#263d3d"/>
+    </linearGradient>
+    <linearGradient id="light">
+      <stop stop-color="#9cfa9e"/><stop offset=".6" stop-color="#3ee6bc"/><stop offset="1" stop-color="#58cbff"/>
+    </linearGradient>
+    <filter id="glow" x="-50%" y="-100%" width="200%" height="300%">
+      <feGaussianBlur stdDeviation="5"/>
+    </filter>
+    <path id="blade" d="M-5-8Q-16-28 4-32Q12-33 17-27Q3-27 5-8Z" fill="#91ada8"/>
+    <path id="heat" d="M0 0c-10-10 10-14 0-25" fill="none" stroke="#ffb875" stroke-width="4" stroke-linecap="round"/>
+    <path id="vent" d="M0 0v31" stroke="#ff9459" stroke-width="5" stroke-linecap="round"/>
+  </defs>
+  <rect width="960" height="142" rx="16" fill="#102325"/>
+  <rect width="960" height="142" rx="16" fill="url(#grid)"/>
+  <g fill="none" stroke="#44877e" stroke-width="2">
+    <path d="M0 71h47m305 0h81m94 0h79m137 0h83m93 0h41"/>
+    <path d="M0 83h24l12 12h39m260-48h41l13 13h45m94 22h28l15 15h48m118-50h29l13 13h62m72 23h47"/>
+    <path d="M97 39h88l11-11h42m-82 75h101l10 10h39m233-70h15l12-12h23m161 70h22l10 10h18"/>
+    <g fill="#102325" stroke="#77bbae">
+      <circle cx="97" cy="39" r="3"/><circle cx="238" cy="28" r="3"/><circle cx="156" cy="103" r="3"/>
+      <circle cx="306" cy="113" r="3"/><circle cx="539" cy="43" r="3"/><circle cx="589" cy="31" r="3"/>
+      <circle cx="750" cy="101" r="3"/><circle cx="800" cy="111" r="3"/>
+    </g>
+  </g>
+  <!-- Status light bar. -->
+  <rect x="38" y="49" width="325" height="44" rx="12" fill="#08191b" stroke="url(#frame)" stroke-width="6"/>
+  <rect x="51" y="61" width="299" height="20" fill="url(#light)" filter="url(#glow)" opacity=".65"/>
+  <rect x="51" y="61" width="299" height="20" rx="3" fill="url(#light)"/>
+  <path d="M61 71h279" stroke="#0d2b2d" stroke-width="20" stroke-dasharray="2 10"/>
+  <!-- Jetpack fan and light ring. -->
+  <g transform="translate(480 71)">
+    <rect x="-53" y="-53" width="106" height="106" rx="19" fill="#0a191d" stroke="url(#frame)" stroke-width="5"/>
+    <circle r="42" fill="none" stroke="#5ceacf" stroke-width="10" filter="url(#glow)"/>
+    <circle r="42" fill="none" stroke="url(#light)" stroke-width="7" pathLength="120" stroke-dasharray="9 1" stroke-dashoffset="4.5"/>
+    <use xlink:href="#blade"/><use xlink:href="#blade" transform="rotate(60)"/><use xlink:href="#blade" transform="rotate(120)"/>
+    <use xlink:href="#blade" transform="rotate(180)"/><use xlink:href="#blade" transform="rotate(240)"/><use xlink:href="#blade" transform="rotate(300)"/>
+    <circle r="11" fill="#284e4e" stroke="#caeae3" stroke-width="2"/>
+  </g>
+  <!-- Power measurement. -->
+  <rect x="607" y="31" width="133" height="80" rx="13" fill="#07191a" stroke="url(#frame)" stroke-width="6"/>
+  <path d="M620 55h106m-106 16h106m-106 16h106m-80-42v52m27-52v52m27-52v52" stroke="#223e40"/>
+  <path d="M620 86h15l9-28 9 14 7-5 10 6 10-22 12 32 5-6 10 9h19" fill="none" stroke="#82edbb" stroke-width="4" stroke-linejoin="round"/>
+  <!-- Chamber heater and air outlet. -->
+  <g transform="translate(868 71)">
+    <use xlink:href="#heat" x="-21" y="-20"/><use xlink:href="#heat" y="-25"/><use xlink:href="#heat" x="21" y="-20"/>
+    <rect x="-51" y="-10" width="102" height="60" rx="11" fill="#1c2021" stroke="url(#frame)" stroke-width="6"/>
+    <rect x="-36" y="5" width="72" height="31" fill="#fd692d" filter="url(#glow)" opacity=".45"/>
+    <g transform="translate(0 5)">
+      <use xlink:href="#vent" x="-36"/><use xlink:href="#vent" x="-24"/><use xlink:href="#vent" x="-12"/>
+      <use xlink:href="#vent"/><use xlink:href="#vent" x="12"/><use xlink:href="#vent" x="24"/><use xlink:href="#vent" x="36"/>
+    </g>
+  </g>
+</svg>

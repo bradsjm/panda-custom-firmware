@@ -1,147 +1,197 @@
-# Panda custom firmware
+<div align="center">
 
-Community replacement firmware for BIGTREETECH Panda devices. This repository holds shared source and one
-directory per product. A directory or a mention in these notes is not a support claim.
+# Panda Custom Firmware
+
+Community firmware for BIGTREETECH Panda lights, power controllers, and chamber heaters.
+
+[![License: GPL-3.0-or-later](https://img.shields.io/badge/license-GPL--3.0--or--later-116658.svg)](LICENSE)
+[![Firmware: ESP-IDF](https://img.shields.io/badge/firmware-ESP--IDF-116658.svg)](#build)
+[![Web UI: Preact](https://img.shields.io/badge/web_UI-Preact-116658.svg)](ui/)
+[![Home Assistant: MQTT](https://img.shields.io/badge/Home_Assistant-MQTT-116658.svg)](#products)
+
+[Install](#install) · [Products](#products) · [Update or Restore](#update-or-restore) ·
+[Build](#build) · [Documentation](#documentation) · [Tests](#tests)
+
+![Light bar, illuminated fan ring, power meter, and chamber heater](docs/panda-firmware.svg)
+
+</div>
+
+## Install
+
+**Choose your model:** [Status V1](products/status/install/FLASHING.md) ·
+[Jetpack v2](products/jetpack_v2/install/INSTALL.md) · [PWR](products/pwr/install/INSTALL.md) ·
+[Breath](products/breath/install/INSTALL.md)
+
+**Panda Status V1 only, from stock V2.0.0 over Wi-Fi.** Start at the repository root with Docker, Bun,
+Bash, Python 3, `sha256sum`, and `curl`. Replace `10.10.20.162` with the IP address of your light bar.
+
+> [!WARNING]
+> Get the device owner's approval before you write to a device. Never use `idf.py flash`:
+> it writes the bootloader and the partition table. If the new V1 app cannot start, recovery requires USB.
+
+```bash
+./tools/build.sh status
+./tools/install-from-stock.sh status 10.10.20.162
+```
+
+When the bar restarts, join `PandaStatus-XXXX` from the same computer. Wait for the script to confirm
+the running version. Open the address it prints to [finish setup and check the LEDs](products/status/install/FLASHING.md#first-use).
+
+### Before You Install on Another Model
+
+- **Jetpack v2:** Use Wi-Fi only. There is no USB recovery. The first update after installation overwrites stock firmware.
+- **PWR:** Disconnect all AC and USB loads. Keep them disconnected until the
+  [G2 bench check](docs/hardware-pwr.md#open-gaps) confirms that the relay stays open during reset.
+- **Breath:** Use stock V1.0.3 or later. Check that no print is in progress.
+  Test access to the [external mains cut-off](products/breath/install/INSTALL.md#safety) from a second device.
+  In the documented setup, the PWR relay at `panda-pwr-red.iot` also cuts power to the printer.
 
 ## Products
 
+Each device serves its own web interface and connects to Home Assistant over MQTT.
+Only Panda Status V1 is supported. A product directory or a mention in the documentation is not a support claim.
 
-| Product      | State                                                                                       | Details                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
-| ------------ | ------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `status`     | Supported. The current product.                                                             | Panda Status V1 light bar on ESP32-C3-MINI-1 with 4 MB flash and 25 LEDs. It shows Bambu Lab printer status, or colors from a WLED DDP sender, and works with Home Assistant over MQTT. See [`products/status/README.md`](products/status/README.md).                                                                                                                                                                                                                                                                                                                                                         |
-| `jetpack_v2` | Panda Jetpack v2. Light firmware, version 0.2.0, installed and checked on the owner's unit. | Shared light firmware with a 12-pixel ring and a separate 4-pixel logo light. It shows printer status, works with Home Assistant over MQTT, and keeps network and device settings. It has no audio. The fan speed uses a local PWM input, and read-only diagnostics are on. See [`products/jetpack_v2/README.md`](products/jetpack_v2/README.md).                                                                                                                                                                                                                                                             |
-| `pwr`        | Power firmware. Complete and running on the owner's PWR.                                    | Panda PWR on ESP32-C2: AC relay and USB1 output, HLW8110 metering, protection, and the shared core. Phase 5 has an API, a Home Assistant interface, a Panda Touch ESP-NOW link that has an ESP32-S3 bench result only, and the shared web UI with a Power page and a PWR setup wizard. It drives a status LED (decoded from the stock image, not seen on a device) and a button on GPIO10 (neither seen on a device). The owner considers it complete, and it runs on the owner's PWR (owner report, 2026-11-16). Gap G2 (relay state during reset) is still open. See [`products/pwr/README.md`](products/pwr/README.md) and its [API contract](products/pwr/API.md). |
-| `breath`     | Chamber heater and filter firmware. Runs on the owner's unit (owner report, 2026-11-22).     | Panda Breath on ESP32-C3: Auto, On, and Dry chamber-heater and filter control, a Bambu Lab printer link, Home Assistant over MQTT, and stock `/ws` compatibility. The web UI and the heater state machine handle drying, purge, filter life, and sensor faults. See [`products/breath/README.md`](products/breath/README.md), its [API contract](products/breath/API.md), and the [install and use guide](products/breath/install/INSTALL.md). |
+| Product | What It Does | Status |
+| --- | --- | --- |
+| [Status V1](products/status/README.md) | Shows Bambu Lab printer status or WLED DDP colors on a 25-LED bar. | Supported. |
+| [Jetpack v2](products/jetpack_v2/README.md) | Shows printer status on a 12-pixel ring with a separate 4-pixel logo light. | The owner installed and checked 0.2.0. |
+| [PWR](products/pwr/README.md) | Controls the AC relay and USB1 output, measures power, and provides power protection. | The owner reports it complete and running (2026-11-16). G2 remains open. |
+| [Breath](products/breath/README.md) | Controls the chamber heater and filter in Auto, On, and Dry modes. | Runs on the owner's unit (2026-11-22). |
 
+<details>
+<summary>Device features and limits of hardware checks</summary>
 
-Each product version is `PROJECT_VER` in its own `CMakeLists.txt`. Do not copy the current version into
-another file.
+- **Status V1** uses an ESP32-C3-MINI-1 with 4 MB of flash. The
+  [2026-11-01 check](docs/hardware-status.md#recorded-hardware-checks) used firmware 0.1.6
+  in `app0` with the stock bootloader. It covered hotspot setup, all 25 LEDs, GRB color order,
+  Wi-Fi connection and reconnection, and recovery from an incorrect Wi-Fi password.
+  It did not cover the printer connection or Home Assistant.
+- **Jetpack v2** shares the light firmware and saves network and device settings.
+  It reads fan speed from a local PWM input and provides read-only diagnostics. It has no audio.
+- **PWR** uses an ESP32-C2 and an HLW8110 meter. Phase 5 includes the Power page and setup wizard.
+  The Panda Touch ESP-NOW link has an ESP32-S3 bench result only. The stock image identifies
+  the status LED and GPIO10 button. The LED and button level still need device checks.
+- **Breath** uses an ESP32-C3 and links to a Bambu Lab printer. The web interface and heater
+  state machine handle drying, purge, filter life, and sensor faults. It accepts stock `/ws` clients.
 
-V1 hardware checks in this repository are historical. A check on 2026-11-01 used firmware version 0.1.6,
-which started from `app0` under the stock bootloader on the owner's unit. The checks covered setup over
-the hotspot, 25 LEDs, GRB order, Wi-Fi join and rejoin, and recovery from a wrong Wi-Fi password. A
-printer connection and Home Assistant were not checked. These observations do not verify the current
-version or another product.
+These checks do not verify the current firmware or another device.
 
-## Repository model
+</details>
 
-Shared source:
+## Update or Restore
 
+For **Status V1**, use one of these commands. Replace the example IP address with the current address of your bar.
 
-| Path                    | Content                                                                                                       |
-| ----------------------- | ------------------------------------------------------------------------------------------------------------- |
-| `components/pd_common/` | Shared core for every family, the light extension, `pd.h`, `pd_printer.h`, and the embedded UI assets.        |
-| `ui/`                   | Preact and TypeScript UI, API client, mock server, and build.                                                 |
-| `test/host/`            | Host C tests for shared logic, the light firmware, the power units, and the heater product.                    |
-| `test/tools/`           | Offline tests for the product helper and the root, V1, Jetpack v2, PWR, and Breath scripts.                   |
-| `tools/`                | Root product-aware scripts and `tools/product.sh`.                                                            |
-| `docs/`                 | Shared light behavior, wire contract, and V1 hardware evidence.                                               |
+```bash
+./tools/ota.sh status 10.10.20.162            # Update a bar that runs this firmware
+./tools/restore-stock.sh status 10.10.20.162  # Restore stock V2.0.0 from firmware 0.2.4 or later
+```
 
+A first install requires a host. For an update or a stock restore, the scripts use these defaults
+if you omit the host. The commands take the same form for each product. Follow the guide for your model.
 
-Each product owns its directory under `products/<slug>/`:
-
-- The application entrypoint that supplies the `pd_product_t` descriptor.
-- `CMakeLists.txt` with the ESP-IDF project name and the only firmware version.
-- `product.conf` with the product default host. This file is data, not shell.
-- Partition table, `sdkconfig.defaults`, install files, and product-local stock tools.
-
-The product `CMakeLists.txt` also sets `PD_FAMILY` to `light`, `power`, or `heater` before the ESP-IDF project
-include. The shared core supplies the boot guard, network, settings store, web server, OTA, and Home
-Assistant MQTT for every family. The light extension supplies the light, printer, relay, DDP, and
-audio code. The power product supplies its own extension in `products/pwr/main/`. The heater product supplies
-the heater extension in `products/breath/main/`.
-
-`tools/product.sh` is the product resolver. It exposes `product_list` and `product_load <slug>`.
-`product_load` sets `PRODUCT`, `PDIR`, `PROJECT`, `VERSION`, and `DEFAULT_HOST`. The slug must match
-`^[a-z][a-z0-9_]*$`. A product is resolvable only with both `products/<slug>/CMakeLists.txt` and
-`products/<slug>/product.conf`. `product.conf` is data, not shell, and needs exactly one `DEFAULT_HOST`
-line. The stable product list omits every directory without this metadata.
-Missing, duplicate, or unsafe metadata rejects the product before external work.
-
-The build also needs `partitions.csv` with an `app0` row and an `install/` directory. It uses that app
-slot and install layout. It writes `build/<product>` and
-`dist/<product>/<project>.bin`, then assembles an install ZIP from the product install files. For `status`,
-the image fits the 1984 KiB V1 `app0` slot and the package is `dist/status/panda_status_open-<version>.zip`.
+| Product Argument | Default Host | Guide |
+| --- | --- | --- |
+| `status` | `pandastatus.local` | [App-only writes, USB recovery, and stock restore](products/status/install/FLASHING.md) |
+| `jetpack_v2` | `pandajetpack.local` | [Wi-Fi install, updates, and stock restore](products/jetpack_v2/install/INSTALL.md) |
+| `pwr` | `pandapwr.local` | [No-load procedure and G2 prerequisite](products/pwr/install/INSTALL.md) |
+| `breath` | `panda-breath-red.iot` | [Installation, use, recovery, and stock restore](products/breath/install/INSTALL.md) |
 
 ## Build
 
-Use Docker with the official ESP-IDF v5.5.5 image. Use Bun on the host for the web UI.
+Use only `./tools/build.sh <product>` to build firmware. The script uses Bun on the host and
+the official ESP-IDF v5.5.5 image in Docker.
 
 ```bash
-./tools/build.sh status            # UI, firmware, size check, install ZIP
+./tools/build.sh status            # Panda Status V1
 ./tools/build.sh status fullclean  # Clean firmware build
-./tools/build.sh pwr               # ESP32-C2 power build; embeds the power UI
-./tools/build.sh breath            # ESP32-C3 heater build; embeds the heater UI
+./tools/build.sh jetpack_v2        # Panda Jetpack v2
+./tools/build.sh pwr               # Panda PWR
+./tools/build.sh breath            # Panda Breath
 ```
 
-Build firmware only with `./tools/build.sh <product>`. Do not use `idf.py flash`: it writes the bootloader
-and the partition table.
+Each build creates one compressed web page per family. The firmware embeds only its own page
+(up to 98,304 bytes). The script checks the app size and writes the image, `SHA256SUMS.txt`,
+and install ZIP to `dist/<product>/`. A successful build does not verify hardware or authorize a device write.
 
-Every build, `pwr` included, runs the Bun UI build first, which writes one gzip page per family. Each firmware embeds
-its own page, at most 98,304 bytes per bundle. A build is not a hardware result, and it is not approval to write a device.
+<details>
+<summary>Build inputs, versions, and output files</summary>
 
-## Install and update
+Each product needs a `partitions.csv` file with an `app0` row and an `install/` directory. The script
+checks the image against that slot. For Status V1, the limit is 1984 KiB.
 
-Device writes require user authorization. A host is required for a first install. The network update and
-stock restore use the selected product default host when the host argument is absent. For `status`, that
-host is `pandastatus.local`.
+- Build directory: `build/<product>`
+- App image: `dist/<product>/<project>.bin`
+- Install package: `dist/<product>/<project>-<version>.zip`, for example `dist/status/panda_status_open-<version>.zip`
 
-```bash
-./tools/install-from-stock.sh status 10.10.20.162   # One-time install from V1 stock firmware V2.0.0
-./tools/ota.sh status 10.10.20.162                  # Update a device that runs this firmware
-./tools/restore-stock.sh status 10.10.20.162        # Return to stock V2.0.0 from 0.2.4 or later
-```
+The only source for each firmware version is `PROJECT_VER` in the product's `CMakeLists.txt`.
+Do not copy the current version into another file.
 
-The `jetpack_v2` commands take the same form. Its default host is `pandajetpack.local`. Its steps and
-risks are in [`products/jetpack_v2/install/INSTALL.md`](products/jetpack_v2/install/INSTALL.md).
-
-The `pwr` commands take the same form. Its default host is `pandapwr.local`. Disconnect every load
-before a first install. The PWR steps, the no-load rule, and the G2 prerequisite are in
-[`products/pwr/install/INSTALL.md`](products/pwr/install/INSTALL.md).
-
-The `breath` commands take the same form. Its default host is `panda-breath-red.iot`. Its first install
-requires stock V1.0.3 or later and names the PWR relay at `panda-pwr-red.iot` as the external mains cut-off.
-The install and use guide is in [`products/breath/install/INSTALL.md`](products/breath/install/INSTALL.md).
-
-The root stock wrappers dispatch only to `products/<slug>/tools/install-from-stock.sh` and
-`products/<slug>/tools/restore-stock.sh`. They refuse an absent implementation before networking.
-
-The V1 procedure is in [`products/status/install/FLASHING.md`](products/status/install/FLASHING.md). It
-covers the app-only writes, USB recovery, and the stock return conditions.
+</details>
 
 ## Documentation
 
+| Firmware | Product Guide | API | Hardware Evidence |
+| --- | --- | --- | --- |
+| Light | [Status V1](products/status/README.md) | [Light](docs/API.md) | [V1 checks and backup](docs/hardware-status.md) |
+| Light | [Jetpack v2](products/jetpack_v2/README.md) | [Light](docs/API.md) | [Updater and device readouts](docs/hardware-jetpack-v2.md) |
+| Power | [PWR](products/pwr/README.md) | [Power](products/pwr/API.md) | [Meter, flash layout, and Touch link](docs/hardware-pwr.md) |
+| Heater | [Breath](products/breath/README.md) | [Heater](products/breath/API.md) | [Stock firmware and DragonBreath](docs/hardware-breath.md) |
 
-| Document                                                             | Scope                                                                                                |
-| -------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------- |
-| [`products/status/README.md`](products/status/README.md)             | V1 onboarding, source map, and install safety rules.                                                 |
-| [`products/jetpack_v2/README.md`](products/jetpack_v2/README.md)     | Jetpack v2 light firmware, its product facts, and its HTTP routes.                                   |
-| [`products/pwr/README.md`](products/pwr/README.md)                   | PWR status, source map, and build and test entry.                                                    |
-| [`products/pwr/API.md`](products/pwr/API.md)                         | Normative power HTTP, WebSocket, settings, command, Touch link, web UI, and Home Assistant contract. |
-| [`products/pwr/install/INSTALL.md`](products/pwr/install/INSTALL.md) | PWR first install, update, and stock restore.                                                        |
-| [`docs/API.md`](docs/API.md)                                         | Shared light HTTP, WebSocket, settings JSON, and Home Assistant contract.                            |
-| [`docs/hardware.md`](docs/hardware.md)                               | Hardware device index, evidence rules, required evidence, comparison, and analysis method.           |
-| [`docs/hardware-status.md`](docs/hardware-status.md)                 | Panda Status V1 hardware, stock firmware, flash backup, and recorded checks.                         |
-| [`docs/hardware-jetpack-v2.md`](docs/hardware-jetpack-v2.md)         | Panda Jetpack v2 hardware, stock firmware, updater, and device readouts.                             |
-| [`docs/hardware-pwr.md`](docs/hardware-pwr.md)                       | Panda PWR hardware, meter, stock firmware, flash layout, and Touch link.                             |
-| [`docs/hardware-breath.md`](docs/hardware-breath.md)                 | Panda Breath hardware, stock firmware, and DragonBreath evidence.                                    |
-| [`products/breath/README.md`](products/breath/README.md)             | Breath heater scope, source map, build, test, and open hardware facts.                               |
-| [`products/breath/API.md`](products/breath/API.md)                   | Normative Breath command, settings, state, stock `/ws`, and Home Assistant contract.                 |
-| [`products/breath/install/INSTALL.md`](products/breath/install/INSTALL.md) | Breath first install, use, update, recovery, and stock restore.                                |
-| [`components/pd_common/pd.h`](components/pd_common/pd.h)             | C module contract for the shared light firmware.                                                     |
+The API contracts cover HTTP, WebSocket, settings, and Home Assistant. The light API lists the
+differences between Status and Jetpack. It does not apply to PWR or Breath. The power contract
+also covers commands, the Touch link, and the web interface. The heater contract covers commands,
+state, and stock `/ws` compatibility.
 
+The [hardware index](docs/hardware.md) explains how to record, compare, and analyze evidence.
+Each hardware file covers one device.
 
-`docs/API.md` covers the shared light firmware for `status` and `jetpack_v2`.
-The product sections in each document list the differences. Each `docs/hardware-<device>.md` file records evidence
-for one device only.
-These documents do not extend the lighting API to PWR or Breath.
-The PWR power contract is [`products/pwr/API.md`](products/pwr/API.md). The Breath heater contract is
-[`products/breath/API.md`](products/breath/API.md).
+<details>
+<summary>Repository layout and product scripts</summary>
+
+| Path | Contents |
+| --- | --- |
+| [`components/pd_common/`](components/pd_common/) | Shared core, light extension, [C contract](components/pd_common/pd.h), `pd_printer.h`, and embedded web assets. |
+| [`ui/`](ui/) | Preact and TypeScript web interface, API client, mock server, and build. |
+| [`test/host/`](test/host/) | Host C tests for the core and each family. |
+| [`test/tools/`](test/tools/) | Offline tests for shared and product scripts. |
+| [`tools/`](tools/) | Build, install, update, restore, and product selection scripts. |
+| [`docs/`](docs/) | Light behavior, API contract, and hardware evidence. |
+
+Each `products/<slug>/` directory contains the app entry point with its `pd_product_t` descriptor,
+the partition table, `sdkconfig.defaults`, install files, and stock firmware tools.
+Its `CMakeLists.txt` sets the ESP-IDF project name, version, and `PD_FAMILY` (`light`, `power`, or `heater`)
+before the ESP-IDF project include.
+
+The shared core supplies the boot guard, network, settings store, web server, over-the-air updates,
+and Home Assistant MQTT. The light extension supplies the light, printer, relay, DDP, and audio code.
+The power and heater extensions are in `products/pwr/main/` and `products/breath/main/`.
+
+[`tools/product.sh`](tools/product.sh) provides `product_list` and `product_load <slug>`.
+A slug must match `^[a-z][a-z0-9_]*$`. Each product needs both `products/<slug>/CMakeLists.txt`
+and `products/<slug>/product.conf`. The latter is data, not shell code, and requires exactly one
+`DEFAULT_HOST` line. The stable product list omits directories without this metadata.
+Missing, duplicate, or unsafe metadata stops product selection before external work.
+`product_load` sets `PRODUCT`, `PDIR`, `PROJECT`, `VERSION`, and `DEFAULT_HOST`.
+
+The root stock scripts call only `products/<slug>/tools/install-from-stock.sh` and
+`products/<slug>/tools/restore-stock.sh`, respectively. If the product script is missing,
+the wrapper stops before it contacts the device.
+
+</details>
 
 ## Tests
 
+Run the host C suites and offline script tests from the repository root:
+
 ```bash
-bash test/run.sh                  # every host suite plus the tool tests
+bash test/run.sh
+```
+
+<details>
+<summary>Individual test commands and coverage</summary>
+
+```bash
 bash test/host/fx/run.sh        # light effects, music effects, progress fill, gamma, current limit
 bash test/host/light/run.sh     # light state machine, plans and effects
 bash test/host/ddp/run.sh       # DDP packet parse and committed frame rules
@@ -187,17 +237,26 @@ python3 test/host/pwr_web/test_mock.py  # power mock countdown, byte 42, OTA fre
 bash test/tools/run.sh          # product metadata and script behavior with offline stubs
 ```
 
-The host tests cover shared C logic and the light, power, and heater products. `test/tools/run.sh` covers the product
-helper and the root, V1, Jetpack v2, PWR, and Breath scripts, including the Breath suite. Its stubs replace Docker,
-network tools, and device calls.
+The tool tests cover the product helper and the root, V1, Jetpack v2, PWR, and Breath scripts.
+Stubs replace Docker, network tools, and device calls.
+
 The power suites run on the host only. They do not verify the HLW8110 driver, the relay or USB1
 output, the energy counter mode, or protection timing on a load.
 
 The Breath suites and tool tests run on the host only. They do not verify the SSR active level, the heater or blower
 output, thermistor accuracy, interrupt latency, or the retained bootloader.
 
-The UI has a local mock server for browser testing: `python3 ui/devserver.py`, or `python3 ui/devserver.py --product pwr` for the power family. The mock accepts the
-`ddp` source with its mode rule and reports `light.stream`. The mock is not part of the firmware image.
+</details>
+
+### Web Interface Mock
+
+```bash
+python3 ui/devserver.py                # Status V1
+python3 ui/devserver.py --product pwr  # PWR
+```
+
+The mock accepts the `ddp` source with its mode rule and reports `light.stream`.
+The firmware image does not include the mock server.
 
 ## License
 
@@ -213,8 +272,10 @@ Third-party code keeps its own license:
 |Code|License|
 |---|---|
 |ESP-IDF and the managed components `mdns`, `led_strip`, `json_parser`, `esp_codec_dev`|Apache-2.0|
-|cJSON and jsmn copies in `test/host/*/vendor/` (host tests only)|MIT|
+|cJSON in `test/host/vendor/cjson/` and jsmn in `test/host/printer/vendor/` (host tests only)|MIT|
 |`json_parser` copy in `test/host/printer/vendor/` (host tests only)|Apache-2.0|
 |Preact and `@preact/signals`, inlined in the web UI|MIT|
 
 This project is not affiliated with BIGTREETECH. Product names are trademarks of their owners.
+
+[Back to top](#panda-custom-firmware)
