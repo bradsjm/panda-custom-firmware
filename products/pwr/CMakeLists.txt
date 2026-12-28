@@ -4,7 +4,7 @@
 cmake_minimum_required(VERSION 3.16)
 # App version stored in the image header. It is the only firmware version source.
 # x-release-please-start-version
-set(PROJECT_VER "0.1.26")
+set(PROJECT_VER "0.1.27")
 # x-release-please-end
 # Product family of the shared core: power builds no light, printer, or audio code. tools/build.sh reads this line.
 set(PD_FAMILY power)
