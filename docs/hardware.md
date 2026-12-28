@@ -3,16 +3,15 @@
 The `docs/hardware*.md` files are the single source of hardware evidence for this repository. Each device has one
 file. This file holds the rules, the checklist, the comparison, and the method that apply to all of them.
 
-| Device | File | Product slug | Repository status |
-|---|---|---|---|
-| Panda Status V1 | [`hardware-status.md`](hardware-status.md) | `status` | Supported |
-| Panda Jetpack v2 | [`hardware-jetpack-v2.md`](hardware-jetpack-v2.md) | `jetpack_v2` | Light firmware, checked on the owner's unit |
-| Panda PWR | [`hardware-pwr.md`](hardware-pwr.md) | `pwr` | Complete. Runs on the owner's PWR (owner report, 2026-11-16). |
-| Panda Breath | [`hardware-breath.md`](hardware-breath.md) | `breath` | Chamber heater and filter. Auto, On, and Dry control, Bambu printer link, Home Assistant. |
+| Device | File | Product slug |
+|---|---|---|
+| Panda Status V1 | [`hardware-status.md`](hardware-status.md) | `status` |
+| Panda Jetpack v2 | [`hardware-jetpack-v2.md`](hardware-jetpack-v2.md) | `jetpack_v2` |
+| Panda PWR | [`hardware-pwr.md`](hardware-pwr.md) | `pwr` |
+| Panda Breath | [`hardware-breath.md`](hardware-breath.md) | `breath` |
 
-A device file or a mention in these files is not a support claim. Firmware behavior, wire contracts, and install
-procedures stay with each product (`products/<slug>/`, `docs/API.md`, `products/pwr/API.md`). They link here for
-the evidence.
+Firmware behavior, wire contracts, and install procedures stay with each product (`products/<slug>/`,
+`docs/API.md`, `products/pwr/API.md`). They link here for the evidence.
 
 ## Evidence rules
 

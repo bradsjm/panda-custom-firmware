@@ -3,8 +3,7 @@
 **Scope.** This is the wire contract of the `breath` product: an ESP32-C3 Panda Breath chamber heater and filter
 controller. It runs Auto, On, and Dry modes, follows a Bambu Lab printer, publishes Home Assistant entities, and
 answers stock `chat` WebSocket clients. The hardware evidence, with its labels, is in
-[`../../docs/hardware-breath.md`](../../docs/hardware-breath.md). This document is not a support claim for another
-device.
+[`../../docs/hardware-breath.md`](../../docs/hardware-breath.md).
 
 The product directory and this contract describe the heater build only. They do not extend the light or power
 contracts to the device. The light contract is [`../../docs/API.md`](../../docs/API.md) and the power contract is

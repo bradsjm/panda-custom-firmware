@@ -1,8 +1,7 @@
 # Panda Jetpack v2: light firmware
 
-Product status: see the product table in [`../../README.md`](../../README.md). An earlier version was installed and checked on the owner's unit (see "0.2.0 on the device" in [`../../docs/hardware-jetpack-v2.md`](../../docs/hardware-jetpack-v2.md#020-on-the-device)). It runs the same light
-firmware and embedded UI as `status`. It has a 12-pixel ring, a separate 4-pixel logo light, Home
-Assistant over MQTT, printer status, and network and device settings. It has no audio. The speed for
+Panda Jetpack v2 runs the same light firmware and embedded UI as `status`. It has a 12-pixel ring,
+a separate 4-pixel logo light, Home Assistant over MQTT, printer status, and network and device settings. It has no audio. The speed for
 `speed_fan` comes from the local PWM line on GPIO0.
 
 `jetpack_v2` is the product slug for Panda Jetpack v2. The project is `panda_jetpack_open`. The version
@@ -58,6 +57,6 @@ evidence rules are in [`../../docs/hardware.md`](../../docs/hardware.md#evidence
 
 ## Related documents
 
-- [`../status/README.md`](../status/README.md): supported V1 onboarding and build.
+- [`../status/README.md`](../status/README.md): V1 onboarding and build.
 - [`../../docs/hardware-jetpack-v2.md`](../../docs/hardware-jetpack-v2.md): stock image, pins, board, and device evidence for Panda Jetpack v2, with the open items.
 - [`../../README.md`](../../README.md): multi-product entry point and product metadata model.

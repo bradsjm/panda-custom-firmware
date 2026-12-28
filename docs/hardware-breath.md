@@ -2,9 +2,8 @@
 
 **Scope.** This file records evidence for the BIQU (BIGTREETECH) Panda Breath chamber heater and filter. The
 `products/breath` firmware controls the heater and filter in Auto, On, and Dry modes and follows a Bambu Lab printer.
-This file and that directory are not a support claim for another device. Do not apply Panda Status V1 values to Panda
-Breath, or Panda Breath values to V1, without evidence for the target device. Shared evidence rules and the analysis
-method are in [`hardware.md`](hardware.md).
+Do not apply Panda Status V1 values to Panda Breath, or Panda Breath values to V1, without evidence for the target
+device. Shared evidence rules and the analysis method are in [`hardware.md`](hardware.md).
 
 Sources:
 

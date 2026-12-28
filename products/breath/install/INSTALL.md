@@ -2,13 +2,12 @@
 
 **Scope.** These steps apply to the `breath` product only: an ESP32-C3 Panda Breath chamber heater and filter running
 this firmware. The firmware runs Auto, On, and Dry modes, follows a Bambu Lab printer, publishes Home Assistant
-entities, and answers stock `chat` WebSocket clients. This directory is not a support claim for another device. The
-wire contract is [`../API.md`](../API.md); the hardware evidence and its labels are in
+entities, and answers stock `chat` WebSocket clients. The wire contract is [`../API.md`](../API.md);
+the hardware evidence and its labels are in
 [`../../../docs/hardware-breath.md`](../../../docs/hardware-breath.md).
 
-## Status
+## Hardware and install limits
 
-- Firmware 0.4.0 runs on the owner's unit (owner report, 2026-11-22).
 - The heater output, blower, thermistors, and panel buttons were observed on 2026-11-21. The facts that remain open
   are listed in [`../../../docs/hardware-breath.md`](../../../docs/hardware-breath.md) under "Not established".
 - The stock firmware writes no project check in its OTA handler (decoded). The image checks in the install script are
