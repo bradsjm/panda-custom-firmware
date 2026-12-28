@@ -1,6 +1,6 @@
 # Panda Status V1 (`status`)
 
-Product status: see the product table in [`../../README.md`](../../README.md). `status` replaces the stock firmware on the
+`status` replaces the stock firmware on the
 BIGTREETECH Panda Status V1 light bar. It shows Bambu Lab printer status on 25 LEDs and works with Home
 Assistant over MQTT. It also accepts colors from a WLED or other DDP sender.
 

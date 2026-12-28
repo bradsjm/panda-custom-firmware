@@ -49,14 +49,14 @@ the running version. Open the address it prints to [finish setup and check the L
 ## Products
 
 Each device serves its own web interface and connects to Home Assistant over MQTT.
-Only Panda Status V1 is supported. A product directory or a mention in the documentation is not a support claim.
+All four products are supported.
 
-| Product | What It Does | Status |
-| --- | --- | --- |
-| [Status V1](products/status/README.md) | Shows Bambu Lab printer status or WLED DDP colors on a 25-LED bar. | Supported. |
-| [Jetpack v2](products/jetpack_v2/README.md) | Shows printer status on a 12-pixel ring with a separate 4-pixel logo light. | The owner installed and checked 0.2.0. |
-| [PWR](products/pwr/README.md) | Controls the AC relay and USB1 output, measures power, and provides power protection. | The owner reports it complete and running (2026-11-16). G2 remains open. |
-| [Breath](products/breath/README.md) | Controls the chamber heater and filter in Auto, On, and Dry modes. | Runs on the owner's unit (2026-11-22). |
+| Product | What It Does |
+| --- | --- |
+| [Status V1](products/status/README.md) | Shows Bambu Lab printer status or WLED DDP colors on a 25-LED bar. |
+| [Jetpack v2](products/jetpack_v2/README.md) | Shows printer status on a 12-pixel ring with a separate 4-pixel logo light. |
+| [PWR](products/pwr/README.md) | Controls the AC relay and USB1 output, measures power, and provides power protection. |
+| [Breath](products/breath/README.md) | Controls the chamber heater and filter in Auto, On, and Dry modes. |
 
 <details>
 <summary>Device features and limits of hardware checks</summary>
@@ -132,7 +132,6 @@ Do not copy the current version into another file.
 ## Releases and Dependencies
 
 Firmware releases and dependency updates use squash-merged pull requests after required CI checks pass.
-Publishing GitHub Releases for all four products is not a support claim.
 
 ### Firmware Releases
 
