@@ -132,13 +132,11 @@ Do not copy the current version into another file.
 ## Releases and Dependencies
 
 Firmware releases and dependency updates use squash-merged pull requests after required CI checks pass.
-Staging all four products for GitHub Releases is not a support claim.
+Publishing GitHub Releases for all four products is not a support claim.
 
 ### Firmware Releases
 
-Release automation is on hold. No release pull requests or GitHub Releases run until the maintainer
-approves the first versions and history, sets `RELEASE_APP_CLIENT_ID`, and sets
-`FIRMWARE_RELEASES_ENABLED=true`.
+Release Please opens a release pull request for each affected product after commits merge to `main`.
 
 - **Squash titles:** `fix:` and `fix(deps):` create a patch release, `feat:` creates a minor release,
   `feat!:` creates a major release, and `docs:` or `chore:` triggers no ordinary release.
@@ -146,10 +144,9 @@ approves the first versions and history, sets `RELEASE_APP_CLIENT_ID`, and sets
   including `ui/` and `components/`, target all four products (`status`, `jetpack_v2`, `pwr`, and
   `breath`).
 - **Tags and versions:** Each product uses independent `<slug>-vX.Y.Z` tags. `PROJECT_VER` in each
-  product's `CMakeLists.txt` remains the sole build version input. A manifest version of `0.0.0`
-  indicates no prior release.
-- **Publication:** Once enabled, release pull requests auto-squash after required checks pass. GitHub
-  Releases attach firmware binary assets only: the `.bin` image, the install ZIP, and `SHA256SUMS.txt`.
+  product's `CMakeLists.txt` remains the sole build version input.
+- **Publication:** Release pull requests auto-squash after required checks pass. GitHub Releases
+  attach firmware binary assets only: the `.bin` image, the install ZIP, and `SHA256SUMS.txt`.
 
 ### Dependency Updates
 
