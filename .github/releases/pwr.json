@@ -1,0 +1,21 @@
+{
+  "$schema": "https://raw.githubusercontent.com/googleapis/release-please/main/schemas/config.json",
+  "always-update": true,
+  "label": "autorelease: pwr pending",
+  "packages": {
+    ".": {
+      "release-type": "simple",
+      "component": "pwr",
+      "include-component-in-tag": true,
+      "changelog-path": "products/pwr/CHANGELOG.md",
+      "extra-files": [
+        "products/pwr/CMakeLists.txt"
+      ],
+      "exclude-paths": [
+        "products/status",
+        "products/jetpack_v2",
+        "products/breath"
+      ]
+    }
+  }
+}

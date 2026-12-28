@@ -1,0 +1,55 @@
+name: Firmware assets
+
+# The release app triggers this run once per published tag. Retry this run if packaging fails.
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: write
+
+jobs:
+  assets:
+    if: vars.FIRMWARE_RELEASES_ENABLED == 'true' && vars.RELEASE_APP_CLIENT_ID != ''
+    runs-on: ubuntu-24.04
+    env:
+      TAG: ${{ github.event.release.tag_name }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: .bun-version
+      - name: Build and verify the tagged product
+        run: |
+          source tools/product.sh
+          product_load "${TAG%%-v*}"
+          [[ "$TAG" == "$PRODUCT-v$VERSION" ]]
+          ./tools/build.sh "$PRODUCT"
+          cd "dist/$PRODUCT"
+          sha256sum -c SHA256SUMS.txt
+          python3 -m zipfile -t "$PROJECT-$VERSION.zip"
+      - name: Attach firmware, install ZIP and binary checksums
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_ID: ${{ github.event.release.id }}
+        run: |
+          source tools/product.sh
+          product_load "${TAG%%-v*}"
+          cd "dist/$PRODUCT"
+          # Never mix files from different builds or overwrite a published asset on retry.
+          assets=$(gh api "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" --jq '.assets | map({key: .name, value: .digest}) | from_entries')
+          missing=()
+          for file in "$PROJECT.bin" "$PROJECT-$VERSION.zip" SHA256SUMS.txt; do
+            if jq -e --arg name "$file" 'has($name)' <<< "$assets" >/dev/null; then
+              digest=$(jq -r --arg name "$file" '.[$name]' <<< "$assets")
+              [[ "$digest" == "sha256:$(sha256sum "$file" | cut -d' ' -f1)" ]]
+            else
+              missing+=("$file")
+            fi
+          done
+          if (( ${#missing[@]} )); then
+            gh release upload "$TAG" "${missing[@]}" --repo "$GITHUB_REPOSITORY"
+          fi
