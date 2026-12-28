@@ -1,0 +1,66 @@
+name: Firmware assets
+
+# The release app triggers this run once per published tag. Retry this run if packaging fails.
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: write
+
+jobs:
+  assets:
+    if: vars.FIRMWARE_RELEASES_ENABLED == 'true' && vars.RELEASE_APP_CLIENT_ID != ''
+    runs-on: ubuntu-24.04
+    env:
+      TAG: ${{ github.event.release.tag_name }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Check the tag and recover any published install ZIP
+        id: package
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_ID: ${{ github.event.release.id }}
+        run: |
+          source tools/product.sh
+          product_load "${TAG%%-v*}"
+          [[ "$TAG" == "$PRODUCT-v$VERSION" ]]
+          zip="$PROJECT-$VERSION.zip"
+          echo "PRODUCT=$PRODUCT" >> "$GITHUB_ENV"
+          echo "PROJECT=$PROJECT" >> "$GITHUB_ENV"
+          echo "ZIP=$zip" >> "$GITHUB_ENV"
+          assets=$(gh api "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" --jq '.assets[].name')
+          if grep -Fxq "$zip" <<< "$assets"; then
+            gh release download "$TAG" --pattern "$zip" --dir "dist/$PRODUCT" --repo "$GITHUB_REPOSITORY"
+            echo 'recovered=true' >> "$GITHUB_OUTPUT"
+          fi
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        if: steps.package.outputs.recovered != 'true'
+        with:
+          bun-version-file: .bun-version
+      - name: Build the tagged product
+        if: steps.package.outputs.recovered != 'true'
+        run: ./tools/build.sh "$PRODUCT"
+      - name: Verify the ZIP and extract its binary and checksums
+        run: |
+          cd "dist/$PRODUCT"
+          unzip -q "$ZIP" -d verified
+          cd verified
+          sha256sum -c SHA256SUMS.txt
+          test -s "$PROJECT.bin"
+      - name: Attach firmware, install ZIP and binary checksums
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_ID: ${{ github.event.release.id }}
+        run: |
+          cd "dist/$PRODUCT"
+          # Publish the ZIP first so retries always use the same build.
+          assets=$(gh api "repos/$GITHUB_REPOSITORY/releases/$RELEASE_ID" --jq '.assets[].name')
+          for file in "$ZIP" "verified/$PROJECT.bin" verified/SHA256SUMS.txt; do
+            if ! grep -Fxq "${file##*/}" <<< "$assets"; then
+              gh release upload "$TAG" "$file" --repo "$GITHUB_REPOSITORY"
+            fi
+          done

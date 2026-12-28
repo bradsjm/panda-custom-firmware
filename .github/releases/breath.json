@@ -1,0 +1,21 @@
+{
+  "$schema": "https://raw.githubusercontent.com/googleapis/release-please/main/schemas/config.json",
+  "always-update": true,
+  "label": "autorelease: breath pending",
+  "packages": {
+    ".": {
+      "release-type": "simple",
+      "component": "breath",
+      "include-component-in-tag": true,
+      "changelog-path": "products/breath/CHANGELOG.md",
+      "extra-files": [
+        "products/breath/CMakeLists.txt"
+      ],
+      "exclude-paths": [
+        "products/status",
+        "products/jetpack_v2",
+        "products/pwr"
+      ]
+    }
+  }
+}

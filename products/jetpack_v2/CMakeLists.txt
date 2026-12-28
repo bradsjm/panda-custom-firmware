@@ -3,7 +3,9 @@
 # Panda Jetpack v2 light firmware. ESP-IDF v5.5.5, target esp32c3. Shared code lives in ../../components.
 cmake_minimum_required(VERSION 3.16)
 # App version stored in the image header. It is the only firmware version source.
+# x-release-please-start-version
 set(PROJECT_VER "0.3.0")
+# x-release-please-end
 # Product family: light selects the light extension, power selects the power extension.
 set(PD_FAMILY light)
 # Audio capture: the Jetpack has no microphone, so the audio modules are not linked.

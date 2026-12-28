@@ -129,6 +129,38 @@ Do not copy the current version into another file.
 
 </details>
 
+## Releases and Dependencies
+
+Firmware releases and dependency updates use squash-merged pull requests after required CI checks pass.
+Staging all four products for GitHub Releases is not a support claim.
+
+### Firmware Releases
+
+Release automation is on hold. No release pull requests or GitHub Releases run until the maintainer
+approves the first versions and history, sets `RELEASE_APP_CLIENT_ID`, and sets
+`FIRMWARE_RELEASES_ENABLED=true`.
+
+- **Squash titles:** `fix:` and `fix(deps):` create a patch release, `feat:` creates a minor release,
+  `feat!:` creates a major release, and `docs:` or `chore:` triggers no ordinary release.
+- **Product scope:** Changes inside one product directory target that product. Changes to shared paths,
+  including `ui/` and `components/`, target all four products (`status`, `jetpack_v2`, `pwr`, and
+  `breath`).
+- **Tags and versions:** Each product uses independent `<slug>-vX.Y.Z` tags. `PROJECT_VER` in each
+  product's `CMakeLists.txt` remains the sole build version input. A manifest version of `0.0.0`
+  indicates no prior release.
+- **Publication:** Once enabled, release pull requests auto-squash after required checks pass. GitHub
+  Releases attach firmware binary assets only: the `.bin` image, the install ZIP, and `SHA256SUMS.txt`.
+
+### Dependency Updates
+
+Renovate covers `ui/` (Bun) and GitHub Actions only. ESP-IDF and managed component pins remain manual.
+
+- **Routine updates:** Renovate groups compatible minor and patch updates on Monday (UTC) after a
+  7-day minimum release age and auto-squashes them after required checks pass.
+- **Major updates:** Normal major updates require Dependency Dashboard approval and manual merge.
+- **Security alerts:** Vulnerability updates bypass grouping, schedule, dashboard approval, and
+  minimum release age. Major updates always require manual merge.
+
 ## Documentation
 
 | Firmware | Product Guide | API | Hardware Evidence |
