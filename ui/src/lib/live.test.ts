@@ -4,6 +4,7 @@
 /* Contract: failed or silent sockets fall back to serial polls with socket retry backoff. New live state and logs win.
  * Defects: a stuck handshake disables fallback, overlapping reads starve updates, or old callbacks undo recovery or log clears.
  * No other suite drives WebSocket events alongside delayed HTTP responses. */
+import { setImmediate } from 'node:timers/promises';
 import { afterAll, afterEach, beforeEach, expect, jest, test } from 'bun:test';
 /* live.ts reaches the store, which reads matchMedia at load; a stub replaces the browser API. */
 const realMatchMedia = globalThis.matchMedia;
@@ -94,13 +95,17 @@ test('a stalled handshake starts polling and its callbacks cannot take over the 
 
 test('consecutive failed handshakes back off even after a long previous session', async () => {
   let reads = 0;
-  globalThis.fetch = async () => new Response(JSON.stringify({ log_seq: 0, marker: ++reads }));
+  globalThis.fetch = async path => new Response(JSON.stringify(
+    path === '/api/state' ? { log_seq: 0, marker: ++reads } : {},
+  ));
   const { startLive } = await import('../api/live?backoff');
   startLive();
   socks[0].onopen();
   jest.advanceTimersByTime(10500);
   socks[0].onclose();
-  await until(deviceState, v => v?.log_seq === 0);
+  await until(deviceState, v => v?.marker === 1);
+  /* The store updates before pollState clears its pending read. Finish that turn before the next poll tick. */
+  await setImmediate();
   jest.advanceTimersByTime(1300);
   socks[1].onclose();
   /* The first retry takes 800 to 1200 ms, the second 1600 to 2400 ms. */
